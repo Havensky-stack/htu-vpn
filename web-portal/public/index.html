@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1f3a">
+  <title>校园 VPN · 轻门户</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="app">
+    <header class="top">
+      <div class="brand">
+        <span class="logo">VPN</span>
+        <div class="brand-text">
+          <strong>校园 VPN</strong>
+          <small>轻量 · 快速 · 无广告</small>
+        </div>
+      </div>
+      <button id="logoutBtn" class="ghost hidden" type="button">退出</button>
+    </header>
+
+    <main>
+      <!-- 登录 -->
+      <section id="loginView" class="view">
+        <h1>欢迎回来</h1>
+        <p class="sub">登录后即可访问校内资源</p>
+
+        <form id="loginForm" novalidate>
+          <label class="field">
+            <span>账号</span>
+            <input id="username" name="username" type="text" inputmode="text" autocomplete="username" autocapitalize="off" placeholder="学号 / 工号" required>
+          </label>
+          <label class="field">
+            <span>密码</span>
+            <div class="pw-wrap">
+              <input id="password" name="password" type="password" autocomplete="current-password" placeholder="密码" required>
+              <button id="togglePw" type="button">显示</button>
+            </div>
+          </label>
+
+          <label class="remember">
+            <input id="remember" type="checkbox">
+            <span>记住账号</span>
+          </label>
+
+          <button id="loginBtn" class="primary" type="submit">登 录</button>
+        </form>
+
+        <div id="msg" class="msg" role="status" aria-live="polite"></div>
+
+        <p class="hint">
+          还是想用原版？<a href="https://vpn.htu.edu.cn/portal/" target="_blank" rel="noreferrer">打开原门户 ↗</a><br>
+          会话只保存在本机代理里，关掉服务即清空。
+        </p>
+      </section>
+
+      <!-- 登录后 -->
+      <section id="homeView" class="view hidden">
+        <div class="greet">
+          <div>
+            <strong id="who">已登录</strong>
+            <small>校内资源</small>
+          </div>
+        </div>
+
+        <div class="search-wrap">
+          <input id="filter" type="search" placeholder="搜索资源名称…" autocomplete="off">
+        </div>
+
+        <h2 class="section-title">常用资源 <span id="resCount" class="count"></span></h2>
+        <div id="resList" class="res-list"></div>
+
+        <a class="portal-link" href="/portal/" target="_blank" rel="noreferrer">打开完整门户 ↗</a>
+      </section>
+    </main>
+
+    <footer>本地代理 · 不对局域网之外的设备开放</footer>
+  </div>
+
+  <script src="/rsa.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

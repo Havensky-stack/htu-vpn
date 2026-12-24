@@ -1,0 +1,40 @@
+package main
+
+import (
+	"EasierConnect/core"
+	"EasierConnect/listener"
+	"flag"
+	"log"
+	"os"
+)
+
+func main() {
+	// CLI args
+	host, port, username, password, twfId := "", 0, "", "", ""
+	flag.StringVar(&host, "server", "", "EasyConnect server address (e.g. vpn.nju.edu.cn, sslvpn.sysu.edu.cn)")
+	flag.StringVar(&username, "username", "", "Your username")
+	flag.StringVar(&password, "password", "", "Your password")
+	flag.StringVar(&core.SocksBind, "socks-bind", "127.0.0.1:1080", "The addr socks5 server listens on (e.g. 0.0.0.0:1080)")
+	flag.StringVar(&twfId, "twf-id", "", "Login using twfID captured (mostly for debug usage)")
+	flag.IntVar(&port, "port", 443, "EasyConnect port address (e.g. 443)")
+	core.DebugDump = false
+	core.ParseServConfig = true
+	flag.BoolVar(&core.DebugDump, "debug-dump", false, "Enable traffic debug dump (only for debug usage)")
+	flag.BoolVar(&core.ParseServConfig, "parse", true, "parse server config")
+	flag.Parse()
+
+	// 本地补丁：支持用环境变量传凭据，避免出现在进程参数里
+	if username == "" {
+		username = os.Getenv("EC_USER")
+	}
+	if password == "" {
+		password = os.Getenv("EC_PASS")
+	}
+
+	if host == "" || ((username == "" || password == "") && twfId == "") {
+		log.Printf("Starting as ECAgent mode. For more infomations: `EasierConnect --help`.\n")
+		listener.StartECAgent()
+	} else {
+		core.StartClient(host, port, username, password, twfId)
+	}
+}

@@ -1,0 +1,9 @@
+build/
+dist/
+release/
+*.zip
+*.exe
+/easierconnect
+/client/easierconnect
+.DS_Store
+node_modules/

@@ -1,0 +1,79 @@
+name: build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux,   goarch: amd64, name: linux-amd64,   bin: easierconnect }
+          - { goos: darwin,  goarch: arm64, name: macos-arm64,   bin: easierconnect }
+          - { goos: darwin,  goarch: amd64, name: macos-amd64,   bin: easierconnect }
+          - { goos: windows, goarch: amd64, name: windows-amd64, bin: easierconnect.exe }
+          - { goos: linux,   goarch: arm64, name: android-arm64, bin: easierconnect }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.19.13'
+          cache: false
+
+      - name: Build
+        working-directory: client
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p ../build
+          go build -trimpath -ldflags "-s -w" -o "../build/${{ matrix.bin }}" .
+
+      - name: Package
+        shell: bash
+        run: |
+          cd build
+          case "${{ matrix.name }}" in
+            windows-*)
+              cp ../scripts/htu-connect.ps1 ../scripts/htu-connect.cmd .
+              cp ../README.md README.md
+              ;;
+            macos-*)
+              cp ../scripts/htu-connect.sh ../scripts/htu-connect.command .
+              cp ../README.md README.md
+              chmod +x easierconnect htu-connect.sh htu-connect.command
+              ;;
+            *)
+              cp ../scripts/htu-connect.sh .
+              cp ../README.md README.md
+              chmod +x easierconnect htu-connect.sh
+              ;;
+          esac
+          zip -r "../htu-vpn-${{ matrix.name }}.zip" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: htu-vpn-${{ matrix.name }}
+          path: htu-vpn-${{ matrix.name }}.zip
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip
