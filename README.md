@@ -52,6 +52,8 @@
 
 ## 使用
 
+> **使用 FlClash？** 请先按[校园网分流指南](flclash/README.md)导入并启用 [HTU-FlClash.js](flclash/HTU-FlClash.js)，再启动下方客户端。扩展保留原订阅规则，并为 VPN 登录网关和[云超算](https://hpc.htu.edu.cn/)设置真实 IP，解决 Fake-IP 下的网段匹配问题。
+
 ### 1. 启动客户端
 
 解压后运行对应脚本，按提示输入学号/工号和 VPN 密码。
@@ -81,7 +83,13 @@ Login success, your IP: 10.x.x.x
 2. SOCKS 主机 `127.0.0.1`，端口 `1080`
 3. 勾选「使用 SOCKS v5 时代理 DNS」
 
-**方式 B：Clash / sing-box 等代理软件**
+**方式 B：FlClash 扩展**
+
+在当前订阅的「扩展」中选中 `HTU-FlClash` 并点击「立即应用」。等客户端监听 `127.0.0.1:1080` 后，在「代理 → 河师大」选 `HTU-VPN`。退出客户端前切回 `DIRECT`。使用扩展后无需再添加下面的 YAML。
+
+[导入步骤、验证方法和常见问题](flclash/README.md) · [下载 JS 原文件](https://raw.githubusercontent.com/Havensky-stack/htu-vpn/main/flclash/HTU-FlClash.js)
+
+**方式 C：手动配置 Clash 等代理软件**
 
 把 `127.0.0.1:1080` 当作一个 SOCKS5 出站，只让校内流量走它：
 
@@ -188,6 +196,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o eas
 ├── client/          EasyConnect 协议实现（Go，源自 TeamSUEP/EasierConnect）
 ├── web-portal/      本地反向代理 + 重做的网页门户
 ├── scripts/         各平台一键启动脚本
+├── flclash/         FlClash 校园网分流扩展与使用说明
 └── .github/         CI：多平台构建与 Release
 ```
 
