@@ -2,21 +2,22 @@ package parser
 
 import (
 	"bytes"
-	"crypto/tls"
 	"encoding/xml"
 	"io"
 	"log"
 	"net/http"
+
+	"EasierConnect/core/gateway"
 )
 
 func ParseXml(in any, host string, path string, twfid string) (string, bool) {
-	c := &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		}}
-
+	c := gateway.HTTPClient()
+	defer c.CloseIdleConnections()
 	addr := "https://" + host + path
 	req, err := http.NewRequest("GET", addr, nil)
+	if err != nil {
+		return "", false
+	}
 	req.Header.Set("Cookie", "TWFID="+twfid)
 	req.Header.Set("Content-Type", "text/html; charset=utf-8")
 
@@ -27,16 +28,14 @@ func ParseXml(in any, host string, path string, twfid string) (string, bool) {
 		return "", false
 	}
 
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
 	var buf bytes.Buffer
-	io.Copy(&buf, resp.Body)
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-		}
-	}(resp.Body)
-
-	//    log.Printf("%s \n", string(buf[:]))
-
+	if _, err = io.Copy(&buf, resp.Body); err != nil {
+		return "", false
+	}
 	err = xml.Unmarshal(buf.Bytes(), &in)
 	if err != nil {
 		log.Print(err)

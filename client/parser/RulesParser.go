@@ -1,20 +1,21 @@
 package parser
 
 import (
-	"EasierConnect/core/config"
 	"fmt"
-	"github.com/dlclark/regexp2"
 	"log"
 	"math"
 	"net"
 	"net/url"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/dlclark/regexp2"
+
+	"EasierConnect/core/config"
 )
 
-var domainRegExp *regexp.Regexp
+var domainRegExp = regexp.MustCompile(`(?:\w+\.)+\w+`)
 
 func StringArrToIntArr(strArr []string) [4]int {
 	var intArr [4]int
@@ -83,7 +84,7 @@ func countByIpRange(from string, to string) int {
 	return count
 }
 
-func processSingleIpRule(rule, port string, debug bool, waitChan *chan int) {
+func processSingleIpRule(rule, port string, debug bool, rules *config.Rules) {
 	appendRule := func(value *string, isIPV4RangeRule bool, isCIDR bool) {
 		minValue := port
 		maxValue := port
@@ -110,9 +111,9 @@ func processSingleIpRule(rule, port string, debug bool, waitChan *chan int) {
 		}
 
 		if isIPV4RangeRule {
-			config.AppendSingleIpv4RangeRule(*value, []int{minValueInt, maxValueInt}, isCIDR, debug)
+			rules.AppendSingleIpv4RangeRule(*value, []int{minValueInt, maxValueInt}, isCIDR, debug)
 		} else {
-			config.AppendSingleDomainRule(*value, []int{minValueInt, maxValueInt}, debug)
+			rules.AppendSingleDomainRule(*value, []int{minValueInt, maxValueInt}, debug)
 		}
 	}
 
@@ -154,19 +155,14 @@ func processSingleIpRule(rule, port string, debug bool, waitChan *chan int) {
 	} else { // http://domain.example.com/path/to&something=good#extra
 		appendRule(&rule, false, false)
 
-		if domainRegExp == nil {
-			domainRegExp, _ = regexp.Compile("(?:\\w+\\.)+\\w+")
-		}
-
 		pureDomain := domainRegExp.FindString(rule)
 
 		appendRule(&pureDomain, false, false) //TODO::FIXME:: remove this when using Http(s) proxy
 	}
 
-	*waitChan <- 1
 }
 
-func processDnsData(dnsData string, debug bool) {
+func processDnsData(dnsData string, debug bool, rules *config.Rules) {
 	for _, ent := range strings.Split(dnsData, ";") {
 		dnsEntry := strings.Split(ent, ":")
 
@@ -180,13 +176,13 @@ func processDnsData(dnsData string, debug bool) {
 			}
 
 			if domain != "" && ip != "" {
-				config.AppendSingleDnsRule(domain, ip, debug)
+				rules.AppendSingleDnsRule(domain, ip, debug)
 			}
 		}
 	}
 }
 
-func processRcsData(rcsData config.Resource, debug bool, waitChan *chan int, cpuNumber *int) {
+func processRcsData(rcsData config.Resource, debug bool, rules *config.Rules) {
 	RcsLen := len(rcsData.Rcs.Rc)
 	for RcsIndex, ent := range rcsData.Rcs.Rc {
 		if debug {
@@ -203,14 +199,10 @@ func processRcsData(rcsData config.Resource, debug bool, waitChan *chan int, cpu
 
 		if len(domains) >= 1 && len(ports) >= 1 {
 			for index, domain := range domains {
-				portRange := ports[index]
-
-				if *cpuNumber > 0 {
-					*cpuNumber--
-				} else {
-					<-*waitChan
+				if index >= len(ports) {
+					break
 				}
-				processSingleIpRule(domain, portRange, debug, waitChan)
+				processSingleIpRule(domain, ports[index], debug, rules)
 			}
 		}
 
@@ -218,12 +210,9 @@ func processRcsData(rcsData config.Resource, debug bool, waitChan *chan int, cpu
 	}
 }
 
-func ParseResourceLists(host, twfID string, debug bool) {
+func ParseResourceLists(host, twfID string, debug bool, rules *config.Rules) {
 	ResourceList := config.Resource{}
 	res, ok := ParseXml(&ResourceList, host, config.PathRlist, twfID)
-
-	cpuNumber := runtime.NumCPU()
-	waitChan := make(chan int, cpuNumber)
 
 	if !ok || ResourceList.Rcs.Rc == nil || len(ResourceList.Rcs.Rc) <= 0 || ResourceList.Dns.Data == "" {
 		if res != "" {
@@ -257,36 +246,40 @@ func ParseResourceLists(host, twfID string, debug bool) {
 
 				ResourceListData := ResourceListMatches.String()
 
-				ResourceListDataHost := strings.Split(ResourceListData, "\" port=\"")[0]
-				ResourceListDataPort := strings.Split(ResourceListData, "\" port=\"")[1]
+				ResourceListDataHost, ResourceListDataPort, ok := strings.Cut(ResourceListData, `" port="`)
+				if !ok {
+					continue
+				}
 
 				entry := config.RcData{Host: ResourceListDataHost, Port: ResourceListDataPort}
 				ResourceList.Rcs.Rc = append(ResourceList.Rcs.Rc, entry)
 			}
 
-			processRcsData(ResourceList, debug, &waitChan, &cpuNumber)
+			processRcsData(ResourceList, debug, rules)
 
-			log.Printf("Parsed %v Domain rules", config.GetDomainRuleLen())
-			log.Printf("Parsed %v Ipv4 rules", config.GetIpv4RuleLen())
+			log.Printf("Parsed %v Domain rules", rules.GetDomainRuleLen())
+			log.Printf("Parsed %v Ipv4 rules", rules.GetIpv4RuleLen())
 
 			DnsDataRegexp := regexp2.MustCompile("(?<=<Dns dnsserver=\"\" data=\")[0-9A-Za-z:;.-]*?(?=\")", 0)
 			DnsDataRegexpMatches, _ := DnsDataRegexp.FindStringMatch(resUrlDecodedValue)
 
-			processDnsData(DnsDataRegexpMatches.String(), debug)
+			if DnsDataRegexpMatches != nil {
+				processDnsData(DnsDataRegexpMatches.String(), debug, rules)
+			}
 
-			log.Printf("Parsed %v Dns rules", config.GetDnsRuleLen())
+			log.Printf("Parsed %v Dns rules", rules.GetDnsRuleLen())
 		}
 	} else {
 		log.Printf("try parsing by goXml")
 
-		processRcsData(ResourceList, debug, &waitChan, &cpuNumber)
+		processRcsData(ResourceList, debug, rules)
 
-		log.Printf("Parsed %v Domain rules", config.GetDomainRuleLen())
-		log.Printf("Parsed %v Ipv4 rules", config.GetIpv4RuleLen())
+		log.Printf("Parsed %v Domain rules", rules.GetDomainRuleLen())
+		log.Printf("Parsed %v Ipv4 rules", rules.GetIpv4RuleLen())
 
-		processDnsData(ResourceList.Dns.Data, debug)
+		processDnsData(ResourceList.Dns.Data, debug, rules)
 
-		log.Printf("Parsed %v Dns rules", config.GetDnsRuleLen())
+		log.Printf("Parsed %v Dns rules", rules.GetDnsRuleLen())
 	}
 }
 

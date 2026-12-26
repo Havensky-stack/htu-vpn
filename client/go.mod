@@ -8,6 +8,8 @@ require (
 	fyne.io/fyne/v2 v2.3.0
 	github.com/cornelk/hashmap v1.0.8
 	github.com/dlclark/regexp2 v1.8.0
+	github.com/keybase/go-keychain v0.0.0-20230307172405-3e4884637dd1
+	golang.org/x/term v0.4.0
 	gvisor.dev/gvisor v0.0.0-20230128000341-b7014294633b
 	tailscale.com v1.36.0
 )

@@ -16,7 +16,7 @@ const defaultMTU uint32 = 1400
 // implements LinkEndpoint
 type EasyConnectEndpoint struct {
 	dispatcher stack.NetworkDispatcher
-	OnRecv     func(buf []byte)
+	outbound   chan []byte
 }
 
 func (ep *EasyConnectEndpoint) MTU() uint32 {
@@ -58,8 +58,10 @@ func (ep *EasyConnectEndpoint) WritePackets(list stack.PacketBufferList) (int, t
 			buf = append(buf, t...)
 		}
 
-		if ep.OnRecv != nil {
-			ep.OnRecv(buf)
+		// Never block the stack on a failed TX connection. TCP will retransmit.
+		select {
+		case ep.outbound <- buf:
+		default:
 		}
 	}
 	return list.Len(), nil
@@ -68,7 +70,7 @@ func (ep *EasyConnectEndpoint) WritePackets(list stack.PacketBufferList) (int, t
 func (ep *EasyConnectEndpoint) WriteTo(buf []byte) {
 	if ep.IsAttached() {
 		packetBuffer := stack.NewPacketBuffer(stack.PacketBufferOptions{
-			Payload: bufferv2.MakeWithData(buf),
+			Payload: bufferv2.MakeWithData(append([]byte(nil), buf...)),
 		})
 		ep.dispatcher.DeliverNetworkPacket(header.IPv4ProtocolNumber, packetBuffer)
 		packetBuffer.DecRef()

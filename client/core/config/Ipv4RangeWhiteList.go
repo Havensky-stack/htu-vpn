@@ -4,8 +4,6 @@ import (
 	"log"
 )
 
-var Ipv4RangeRules *[]Ipv4RangeRule
-
 // Ipv4RangeRule Ipv4 rule with range
 type Ipv4RangeRule struct {
 	Rule  string
@@ -13,29 +11,26 @@ type Ipv4RangeRule struct {
 	CIDR  bool
 }
 
-func AppendSingleIpv4RangeRule(rule string, ports []int, cidr bool, debug bool) {
-	if Ipv4RangeRules == nil {
-		Ipv4RangeRules = &[]Ipv4RangeRule{}
-	}
+func (r *Rules) AppendSingleIpv4RangeRule(rule string, ports []int, cidr bool, debug bool) {
 
 	if debug {
 		log.Printf("AppendSingleIpv4RangeRule: %s%v cidr: %v", rule, ports, cidr)
 	}
 
-	*Ipv4RangeRules = append(*Ipv4RangeRules, Ipv4RangeRule{Rule: rule, Ports: ports, CIDR: cidr})
+	r.ipv4RangeRules = append(r.ipv4RangeRules, Ipv4RangeRule{Rule: rule, Ports: ports, CIDR: cidr})
 }
 
-func GetIpv4Rules() *[]Ipv4RangeRule {
-	return Ipv4RangeRules
+func (r *Rules) GetIpv4Rules() []Ipv4RangeRule {
+	return r.ipv4RangeRules
 }
 
-func IsIpv4RuleAvailable() bool {
-	return Ipv4RangeRules != nil
+func (r *Rules) IsIpv4RuleAvailable() bool {
+	return r.ipv4RangeRules != nil
 }
 
-func GetIpv4RuleLen() int {
-	if IsDomainRuleAvailable() {
-		return len(*Ipv4RangeRules)
+func (r *Rules) GetIpv4RuleLen() int {
+	if r.IsIpv4RuleAvailable() {
+		return len(r.ipv4RangeRules)
 	} else {
 		return 0
 	}

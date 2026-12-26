@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.goos == 'darwin' && 'macos-latest' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -28,10 +28,15 @@ jobs:
           go-version: '1.19.13'
           cache: false
 
+      - name: Test CLI
+        if: matrix.goos == 'darwin' && matrix.goarch == 'arm64'
+        working-directory: client
+        run: CGO_ENABLED=1 go test -race . ./core/... ./parser ./listener
+
       - name: Build
         working-directory: client
         env:
-          CGO_ENABLED: '0'
+          CGO_ENABLED: ${{ matrix.goos == 'darwin' && '1' || '0' }}
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: |
@@ -48,9 +53,9 @@ jobs:
               cp ../README.md README.md
               ;;
             macos-*)
-              cp ../scripts/htu-connect.sh ../scripts/htu-connect.command .
+              cp ../scripts/htu-connect.sh ../scripts/htu-connect.command ../scripts/htu-forget.command .
               cp ../README.md README.md
-              chmod +x easierconnect htu-connect.sh htu-connect.command
+              chmod +x easierconnect htu-connect.sh htu-connect.command htu-forget.command
               ;;
             *)
               cp ../scripts/htu-connect.sh .

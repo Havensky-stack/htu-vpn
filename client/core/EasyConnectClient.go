@@ -1,14 +1,16 @@
 package core
 
 import (
-	"EasierConnect/parser"
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"net"
-	"runtime"
 
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+
+	"EasierConnect/core/config"
+	"EasierConnect/parser"
 )
 
 // local socks5 binding
@@ -22,6 +24,7 @@ type EasyConnectClient struct {
 	token     *[48]byte
 	twfId     string
 
+	rules    config.Rules
 	endpoint *EasyConnectEndpoint
 	ipStack  *stack.Stack
 
@@ -36,51 +39,62 @@ func NewEasyConnectClient(server string) *EasyConnectClient {
 	}
 }
 
-func StartClient(host string, port int, username string, password string, twfId string) {
-	server := fmt.Sprintf("%s:%d", host, port)
-
-	client := NewEasyConnectClient(server)
-
-	var ip []byte
-	var err error
-	if twfId != "" {
-		if len(twfId) != 16 {
-			panic("len(twfid) should be 16!")
-		}
-		ip, err = client.LoginByTwfId(twfId)
-	} else {
-		ip, err = client.Login(username, password)
-		if err == ERR_NEXT_AUTH_SMS {
-			fmt.Print(">>>Please enter your sms code<<<:")
-			smsCode := ""
-			_, err := fmt.Scan(&smsCode)
-			if err != nil {
-				panic(err)
-				return
-			}
-
-			ip, err = client.AuthSMSCode(smsCode)
-		} else if err == ERR_NEXT_AUTH_TOTP {
-			fmt.Print(">>>Please enter your TOTP Auth code<<<:")
-			TOTPCode := ""
-			_, err := fmt.Scan(&TOTPCode)
-			if err != nil {
-				panic(err)
-				return
-			}
-
-			ip, err = client.AuthTOTP(TOTPCode)
-		}
+func StartClient(host string, port int, username, password, twfId string) {
+	if err := RunClient(host, port, username, password, twfId, nil); err != nil {
+		log.Print(err)
 	}
+}
 
-	if err != nil {
-		log.Fatal(err.Error())
+func runSessions(canLogin bool, session func() error) error {
+	err := session()
+	if !canLogin || !errors.Is(err, ErrSessionRejected) {
+		return err
 	}
-	log.Printf("Login success, your IP: %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3])
+	log.Printf("%v，正在自动重新登录（仅一次）", err)
+	if err = session(); err != nil {
+		return fmt.Errorf("自动重登后仍无法维持连接，请手动重新启动: %w", err)
+	}
+	return nil
+}
 
-	client.ServeSocks5(SocksBind, DebugDump)
-
-	runtime.KeepAlive(client)
+func RunClient(host string, port int, username, password, twfId string, onLogin func()) error {
+	server := net.JoinHostPort(host, fmt.Sprint(port))
+	return runSessions(twfId == "" && username != "" && password != "", func() error {
+		client := NewEasyConnectClient(server)
+		var ip []byte
+		var err error
+		if twfId != "" {
+			ip, err = client.LoginByTwfId(twfId)
+		} else {
+			ip, err = client.Login(username, password)
+			if err == ERR_NEXT_AUTH_SMS || err == ERR_NEXT_AUTH_TOTP {
+				sms := err == ERR_NEXT_AUTH_SMS
+				if sms {
+					fmt.Print("请输入短信验证码: ")
+				} else {
+					fmt.Print("请输入动态验证码: ")
+				}
+				var code string
+				if _, scanErr := fmt.Scan(&code); scanErr != nil {
+					return scanErr
+				}
+				if sms {
+					ip, err = client.AuthSMSCode(code)
+				} else {
+					ip, err = client.AuthTOTP(code)
+				}
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if onLogin != nil {
+			onLogin()
+			onLogin = nil
+		}
+		log.Printf("Login success, your IP: %s", net.IP(ip))
+		return client.ServeSocks5(SocksBind, DebugDump)
+	})
 }
 
 func (client *EasyConnectClient) Login(username string, password string) ([]byte, error) {
@@ -126,6 +140,9 @@ func (client *EasyConnectClient) AuthTOTP(code string) ([]byte, error) {
 }
 
 func (client *EasyConnectClient) LoginByTwfId(twfId string) ([]byte, error) {
+	if len(twfId) != 16 {
+		return nil, errors.New("无效的 VPN 会话标识")
+	}
 	agentToken, err := ECAgentToken(client.server, twfId)
 	if err != nil {
 		return nil, err
@@ -133,7 +150,7 @@ func (client *EasyConnectClient) LoginByTwfId(twfId string) ([]byte, error) {
 
 	// Parse Server config
 	if ParseServConfig {
-		parser.ParseResourceLists(client.server, twfId, DebugDump)
+		parser.ParseResourceLists(client.server, twfId, DebugDump, &client.rules)
 		parser.ParseConfLists(client.server, twfId, DebugDump)
 	}
 
@@ -148,15 +165,21 @@ func (client *EasyConnectClient) LoginByTwfId(twfId string) ([]byte, error) {
 	return client.clientIp, nil
 }
 
-func (client *EasyConnectClient) ServeSocks5(socksBind string, debugDump bool) {
-	// Link-level endpoint used in gvisor netstack
-	client.endpoint = &EasyConnectEndpoint{}
+func (client *EasyConnectClient) ServeSocks5(socksBind string, debugDump bool) error {
+	if client.queryConn == nil || len(client.clientIp) != 4 {
+		return errors.New("未分配 VPN 地址")
+	}
+	defer client.queryConn.Close()
+	listener, err := net.Listen("tcp", socksBind)
+	if err != nil {
+		return fmt.Errorf("SOCKS5 监听失败，请检查端口是否被占用: %w", err)
+	}
+	client.endpoint = &EasyConnectEndpoint{outbound: make(chan []byte, 128)}
 	client.ipStack = SetupStack(client.clientIp, client.endpoint)
-
-	// Sangfor Easyconnect protocol
-	StartProtocol(client.endpoint, client.server, client.token,
-		&[4]byte{client.clientIp[3], client.clientIp[2], client.clientIp[1], client.clientIp[0]}, debugDump)
-
-	// Socks5 server
-	ServeSocks5(client.ipStack, client.clientIp, socksBind)
+	defer client.ipStack.Destroy()
+	ip := client.clientIp
+	ipRev := [4]byte{ip[3], ip[2], ip[1], ip[0]}
+	return serveTunnel(listener, client.socksServer(), func(ctx context.Context) error {
+		return runProtocol(ctx, client.endpoint, client.server, client.token, &ipRev, debugDump)
+	})
 }

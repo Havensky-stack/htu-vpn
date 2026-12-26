@@ -1,36 +1,34 @@
 package config
 
 import (
-	"github.com/cornelk/hashmap"
 	"log"
+
+	"github.com/cornelk/hashmap"
 )
 
-// domain[ip]
-var dnsRules *hashmap.Map[string, string]
-
-func AppendSingleDnsRule(domain, ip string, debug bool) {
-	if dnsRules == nil {
-		dnsRules = hashmap.New[string, string]()
+func (r *Rules) AppendSingleDnsRule(domain, ip string, debug bool) {
+	if r.dnsRules == nil {
+		r.dnsRules = hashmap.New[string, string]()
 	}
 
 	if debug {
 		log.Printf("AppendSingleDnsRule: %s[%s]", domain, ip)
 	}
 
-	dnsRules.Set(domain, ip)
+	r.dnsRules.Set(domain, ip)
 }
 
-func GetSingleDnsRule(domain string) (string, bool) {
-	return dnsRules.Get(domain)
+func (r *Rules) GetSingleDnsRule(domain string) (string, bool) {
+	return r.dnsRules.Get(domain)
 }
 
-func IsDnsRuleAvailable() bool {
-	return dnsRules != nil
+func (r *Rules) IsDnsRuleAvailable() bool {
+	return r.dnsRules != nil
 }
 
-func GetDnsRuleLen() int {
-	if IsDnsRuleAvailable() {
-		return dnsRules.Len()
+func (r *Rules) GetDnsRuleLen() int {
+	if r.IsDnsRuleAvailable() {
+		return r.dnsRules.Len()
 	} else {
 		return 0
 	}

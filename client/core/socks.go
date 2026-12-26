@@ -9,28 +9,29 @@ import (
 	"net"
 	"strconv"
 	"strings"
-
-	"EasierConnect/core/config"
+	"sync"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
-	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"tailscale.com/net/socks5"
 )
 
-func ServeSocks5(ipStack *stack.Stack, selfIp []byte, bindAddr string) {
+func (client *EasyConnectClient) socksServer() *socks5.Server {
+	rules := &client.rules
+	ipStack, selfIp := client.ipStack, client.clientIp
 	server := socks5.Server{
 		Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
 
 			log.Printf("socks dial: %s", addr)
 
-			parts := strings.Split(addr, ":")
-
-			ip := parts[0]
-			port, err := strconv.Atoi(parts[1])
+			ip, portString, err := net.SplitHostPort(addr)
 			if err != nil {
-				return nil, errors.New("invalid port: " + parts[1])
+				return nil, err
+			}
+			port, err := strconv.Atoi(portString)
+			if err != nil {
+				return nil, errors.New("invalid port: " + portString)
 			}
 
 			var allowedPorts = []int{1, 65535} // [0] -> Min, [1] -> Max
@@ -39,13 +40,13 @@ func ServeSocks5(ipStack *stack.Stack, selfIp []byte, bindAddr string) {
 
 			var target *net.IPAddr
 
-			if config.IsDomainRuleAvailable() {
-				allowedPorts, useL3transport = config.GetSingleDomainRule(ip)
+			if rules.IsDomainRuleAvailable() {
+				allowedPorts, useL3transport = rules.GetSingleDomainRule(ip)
 			}
 
-			if config.IsDnsRuleAvailable() {
+			if rules.IsDnsRuleAvailable() {
 				var dnsRules string
-				dnsRules, hasDnsRule = config.GetSingleDnsRule(ip)
+				dnsRules, hasDnsRule = rules.GetSingleDnsRule(ip)
 
 				if hasDnsRule {
 					ip = dnsRules
@@ -57,18 +58,21 @@ func ServeSocks5(ipStack *stack.Stack, selfIp []byte, bindAddr string) {
 				return nil, errors.New("resolve ip addr failed: " + ip)
 			}
 
-			if !useL3transport && config.IsDomainRuleAvailable() {
+			if !useL3transport && rules.IsDomainRuleAvailable() {
 				log.Printf("final ip: %s", target.IP.String())
-				allowedPorts, useL3transport = config.GetSingleDomainRule(target.IP.String())
+				allowedPorts, useL3transport = rules.GetSingleDomainRule(target.IP.String())
 			}
 
-			if !useL3transport && config.IsIpv4RuleAvailable() {
+			if !useL3transport && rules.IsIpv4RuleAvailable() {
 				if DebugDump {
 					log.Printf("Ipv4Rule is available ")
 				}
-				for _, rule := range *config.GetIpv4Rules() {
+				for _, rule := range rules.GetIpv4Rules() {
 					if rule.CIDR {
-						_, cidr, _ := net.ParseCIDR(rule.Rule)
+						_, cidr, parseErr := net.ParseCIDR(rule.Rule)
+						if parseErr != nil {
+							continue
+						}
 						if DebugDump {
 							log.Printf("Cidr test: %s %s %v", target.IP, rule.Rule, cidr.Contains(target.IP))
 						}
@@ -101,11 +105,15 @@ func ServeSocks5(ipStack *stack.Stack, selfIp []byte, bindAddr string) {
 				}
 			}
 
-			if config.IsDomainRuleAvailable() {
-				allowAllWebSitesPorts, allowAllWebSites := config.GetSingleDomainRule("*")
+			if rules.IsDomainRuleAvailable() {
+				allowAllWebSitesPorts, allowAllWebSites := rules.GetSingleDomainRule("*")
 
-				if allowAllWebSites {
+				if allowAllWebSites && len(allowAllWebSitesPorts) == 2 {
+					if len(allowedPorts) != 2 {
+						allowedPorts = allowAllWebSitesPorts
+					}
 					if allowAllWebSitesPorts[0] > 0 && allowAllWebSitesPorts[1] > 0 {
+						allowedPorts = append([]int(nil), allowedPorts...)
 						allowedPorts[0] = int(math.Min(float64(allowedPorts[0]), float64(allowAllWebSitesPorts[0])))
 						allowedPorts[1] = int(math.Max(float64(allowedPorts[1]), float64(allowAllWebSitesPorts[1])))
 
@@ -116,7 +124,7 @@ func ServeSocks5(ipStack *stack.Stack, selfIp []byte, bindAddr string) {
 
 			log.Printf("Addr: %s, AllowedPorts: %v, useL3transport: %v, useCustomDns: %v, ResolvedIp: %s", addr, allowedPorts, useL3transport, hasDnsRule, ip)
 
-			if (!useL3transport && hasDnsRule) || (useL3transport && port >= allowedPorts[0] && port <= allowedPorts[1]) {
+			if (!useL3transport && hasDnsRule) || (useL3transport && len(allowedPorts) == 2 && port >= allowedPorts[0] && port <= allowedPorts[1]) {
 				if network != "tcp" {
 					return nil, errors.New("only support tcp")
 				}
@@ -132,7 +140,7 @@ func ServeSocks5(ipStack *stack.Stack, selfIp []byte, bindAddr string) {
 					Addr: tcpip.Address(selfIp),
 				}
 
-				return gonet.DialTCPWithBind(context.Background(), ipStack, bind, addrTarget, header.IPv4ProtocolNumber)
+				return gonet.DialTCPWithBind(ctx, ipStack, bind, addrTarget, header.IPv4ProtocolNumber)
 			}
 			goDialer := &net.Dialer{}
 			goDial := goDialer.DialContext
@@ -143,13 +151,54 @@ func ServeSocks5(ipStack *stack.Stack, selfIp []byte, bindAddr string) {
 		},
 	}
 
-	listener, err := net.Listen("tcp", bindAddr)
+	return &server
+}
+
+// Closing a listener alone does not close accepted clients. Retain them until
+// the SOCKS handler finishes or the entire login is replaced.
+type sessionListener struct {
+	net.Listener
+	clients sync.Map
+}
+type sessionConn struct {
+	net.Conn
+	owner *sessionListener
+}
+
+func (l *sessionListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
 	if err != nil {
-		panic("socks listen failed: " + err.Error())
+		return nil, err
 	}
+	client := &sessionConn{conn, l}
+	l.clients.Store(client, struct{}{})
+	return client, nil
+}
+func (c *sessionConn) Close() error {
+	c.owner.clients.Delete(c)
+	return c.Conn.Close()
+}
 
-	log.Printf(">>>SOCKS5 SERVER listening on<<<: " + bindAddr)
-
-	err = server.Serve(listener)
-	panic(err)
+func serveTunnel(listener net.Listener, server *socks5.Server, run func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tracked := &sessionListener{Listener: listener}
+	served := make(chan error, 1)
+	go func() {
+		served <- server.Serve(tracked)
+		cancel()
+	}()
+	log.Printf(">>>SOCKS5 SERVER listening on<<<: %s", listener.Addr())
+	err := run(ctx)
+	cancel()
+	listener.Close()
+	serveErr := <-served
+	tracked.clients.Range(func(key, value any) bool {
+		key.(*sessionConn).Close()
+		return true
+	})
+	if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
+		return serveErr
+	}
+	return err
 }

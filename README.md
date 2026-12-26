@@ -13,7 +13,7 @@
 </p>
 
 > 面向 `vpn.htu.edu.cn`（河南师范大学）验证。同为深信服 SSL VPN 的其它学校，
-> 把脚本里的服务器地址改掉即可尝试。
+> 可改用自己的服务器地址，macOS 请关闭下文的钥匙串功能。
 
 ---
 
@@ -35,7 +35,8 @@
 - 🖥️ **全平台**：Windows / macOS (Intel + Apple Silicon) / Linux / Android arm64
 - 🔀 **可分流**：只让学校域名或内网网段走它，其余流量直连
 - 📱 **网页门户复刻**：本地反向代理 + 重新设计的移动端登录/资源页面
-- 🔐 **日志脱敏**：不打印明文密码（v1.0.1 起）
+- 🔄 **断线重连**：断网后逐步延长重试间隔，切网或唤醒后重建隧道
+- 🔐 **本机凭据**：macOS 启动脚本支持钥匙串，Go 客户端不再打印登录响应、会话标识或握手报文
 - 🧩 **一键启动**：每个平台一个脚本，输入学号和密码就行
 
 ## 下载
@@ -56,7 +57,9 @@
 
 ### 1. 启动客户端
 
-解压后运行对应脚本，按提示输入学号/工号和 VPN 密码。
+> 下文的重连和钥匙串功能适用于当前 `main` 源码构建的版本。旧发布包 v1.0.1 不包含这些改动。请配套更新程序和脚本。
+
+解压后运行对应脚本，首次按提示输入学号/工号和 VPN 密码。
 密码输入时不显示字符，这是正常的。
 
 ```text
@@ -66,7 +69,17 @@ Linux   ：  sh htu-connect.sh
 Android ：  sh htu-connect.sh        # 在手机上的 Ubuntu / Termux 中
 ```
 
-看到类似输出就说明已经连上：
+#### macOS 记住账号和密码
+
+双击 `htu-connect.command`。登录成功并取得 VPN 地址后，客户端会将账号和密码存入这台 Mac 的登录钥匙串（项目名 `HTU VPN`），下次启动自动读取。系统可能要求授权访问，短信或动态验证码仍需本人输入。
+
+- **换账号或改密**时，退出客户端，双击同目录下的 `htu-forget.command`，再重新启动。也可以在该目录运行 `./easierconnect -forget-credentials`。
+- **本次不使用钥匙串**时，在脚本目录运行 `HTU_NO_KEYCHAIN=1 sh htu-connect.sh`。这不会删除已保存的凭据。
+- 钥匙串只用于 `vpn.htu.edu.cn:443` 和本机回环监听地址。通过环境变量提供凭据时，脚本不读写钥匙串。其他平台保留原有的手动登录方式。
+
+#### 检查连接与重连
+
+看到以下日志表示已获取地址并启动本机代理。等到“接收通道已连接”和“发送通道已连接”都出现后再访问校内服务。
 
 ```text
 Login success, your IP: 10.x.x.x
@@ -74,6 +87,10 @@ Login success, your IP: 10.x.x.x
 ```
 
 > ⚠️ 保持窗口打开。关掉窗口，代理就断了。
+
+- 网络中断后按 1、2、4、8、16、30 秒间隔重试，上限为 30 秒。通道稳定 30 秒后，下一次断线从 1 秒开始重试。检测到本机地址变化或轮询间隔达到 30 秒（如睡眠唤醒）时，重建收发通道。
+- 同一通道连续 3 次收到异常握手响应（例如 `0x08`）时，会话可能已失效。账号密码模式每次启动最多自动重登一次。重登会断开旧连接，恢复后可能需要刷新页面。密码错误不会自动重试。
+- 学校网关域名连接失败时，客户端会尝试与 FlClash 扩展相同的备用地址 `210.42.249.138`，登录请求仍校验 `vpn.htu.edu.cn` 的 HTTPS 证书。如学校迁移网关，应同时核对 `client/core/gateway/dial.go` 和扩展的地址。
 
 ### 2. 让校内流量走这个代理
 
@@ -149,13 +166,13 @@ curl --socks5-hostname 127.0.0.1:1080 -I https://vpn.htu.edu.cn
 <details>
 <summary><b>密码会被保存或打印吗？</b></summary>
 
-不会写文件。v1.0.1 起日志里也不再输出密码，只输出长度。
+macOS 默认使用本机钥匙串保存成功登录的账号密码，可按上文关闭或清除。Go 客户端不将密码写入脚本或配置文件。日志仍可能包含访问目标和 IP，分享前请检查。
 </details>
 
 <details>
 <summary><b>支持别的学校吗？</b></summary>
 
-协议层是通用的深信服 SSL VPN 实现；把脚本中的 `vpn.htu.edu.cn` 换成你的服务器即可尝试。
+可尝试替换脚本中的网关地址。登录网关须提供受信任的 HTTPS 证书，macOS 请设置 `HTU_NO_KEYCHAIN=1`。
 </details>
 
 ## 工作原理
@@ -170,10 +187,10 @@ curl --socks5-hostname 127.0.0.1:1080 -I https://vpn.htu.edu.cn
  SSLVPN 隧道（TCP/UDP in TLS）──▶ 校园内网
 ```
 
-- **登录**：`GET /por/login_psw.csp` 拿 `TWFID` 与加密配置，密码按
+- **登录**：`GET /por/login_auth.csp` 拿 `TWFID` 与加密配置，密码按
   `RSA_PKCS1(密码 + "_" + CSRF_RAND_CODE)` 加密后提交。
 - **隧道**：由 [TeamSUEP/EasierConnect](https://github.com/TeamSUEP/EasierConnect)
-  的协议实现承担，完全在用户态，不经过系统 TUN。
+  的协议实现承担。登录 HTTPS 校验证书，旧版专用数据隧道仍沿用上游的 TLS 兼容模式，未校验服务端证书。
 - **网页门户**：`web-portal/server.js` 把门户的 `/portal /por /public /com`
   反向代理到本机，并保管会话 Cookie，前端是重做的移动端页面。
 
@@ -186,7 +203,16 @@ cd client
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o easierconnect .
 ```
 
-其它平台改 `GOOS` / `GOARCH` 即可，`GOOS=linux GOARCH=arm64` 就是 Android 包。
+macOS 使用系统钥匙串，需在 Mac 上安装 Xcode Command Line Tools，并在 `client/` 下启用 CGO。
+
+```bash
+CGO_ENABLED=1 go test -race . ./core/... ./parser ./listener
+CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o easierconnect .
+```
+
+把 `easierconnect`、`scripts/htu-connect.sh`、`scripts/htu-connect.command` 和 `scripts/htu-forget.command` 放在同一目录。可选的本机集成测试 `HTU_TEST_KEYCHAIN=1 CGO_ENABLED=1 go test -run TestMacKeychainRoundTrip .` 会创建并删除独立的临时测试项。
+
+Linux 和 Windows 可关闭 CGO，`GOOS=linux GOARCH=arm64` 对应 Android 包。
 打 `v*` tag 会触发 [CI](.github/workflows/build.yml) 自动构建五个平台。
 
 ## 目录结构

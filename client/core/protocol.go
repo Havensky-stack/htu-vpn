@@ -1,16 +1,17 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"io"
 	"log"
 	"net"
-	"os"
-	"runtime/debug"
+	"time"
 
 	tls "github.com/refraction-networking/utls"
+
+	"EasierConnect/core/gateway"
 )
 
 type FakeHeartBeatExtension struct {
@@ -32,19 +33,14 @@ func (e *FakeHeartBeatExtension) Read(b []byte) (n int, err error) {
 	return e.Len(), io.EOF
 }
 
-func DumpHex(buf []byte) {
-	stdoutDumper := hex.Dumper(os.Stdout)
-	defer stdoutDumper.Close()
-	stdoutDumper.Write(buf)
-}
+const handshakeTimeout = 15 * time.Second
 
-func TLSConn(server string) (*tls.UConn, error) {
+func TLSConn(ctx context.Context, server string) (*tls.UConn, error) {
 	// dial vpn server
-	dialConn, err := net.Dial("tcp", server)
+	dialConn, err := gateway.DialContext(ctx, "tcp", server)
 	if err != nil {
 		return nil, err
 	}
-	log.Println("socket: connected to: ", dialConn.RemoteAddr())
 
 	// using uTLS to construct a weird TLS Client Hello (required by Sangfor)
 	// The VPN and HTTP Server share port 443, Sangfor uses a special SessionId to distinguish them. (which is very stupid...)
@@ -62,176 +58,135 @@ func TLSConn(server string) (*tls.UConn, error) {
 		&FakeHeartBeatExtension{},
 	}
 
-	log.Println("tls: connected to: ", conn.RemoteAddr())
-
 	return conn, nil
 }
 
+func handshake(conn net.Conn, opcode byte, token *[48]byte, suffix [4]byte) ([]byte, error) {
+	if err := conn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
+		return nil, err
+	}
+	var request [64]byte
+	request[0] = opcode
+	copy(request[4:52], token[:])
+	copy(request[60:], suffix[:])
+	if _, err := conn.Write(request[:]); err != nil {
+		return nil, err
+	}
+	var reply [1500]byte
+	n, err := conn.Read(reply[:])
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return reply[:n], conn.SetDeadline(time.Time{})
+}
+
 func QueryIp(server string, token *[48]byte) ([]byte, *tls.UConn, error) {
-	conn, err := TLSConn(server)
+	conn, err := TLSConn(context.Background(), server)
 	if err != nil {
-		debug.PrintStack()
 		return nil, nil, err
 	}
-	// defer conn.Close()
-	// Query IP conn CAN NOT be closed, otherwise tx/rx handshake will fail
-
-	// QUERY IP PACKET
-	message := []byte{0x00, 0x00, 0x00, 0x00}
-	message = append(message, token[:]...)
-	message = append(message, []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff}...)
-
-	n, err := conn.Write(message)
+	reply, err := handshake(conn, 0, token, [4]byte{255, 255, 255, 255})
+	if err == nil && (len(reply) < 8 || reply[0] != 0) {
+		err = errors.New("网关未分配有效的 VPN 地址")
+	}
 	if err != nil {
-		debug.PrintStack()
+		conn.Close()
 		return nil, nil, err
 	}
-
-	log.Printf("query ip: wrote %d bytes", n)
-	DumpHex(message[:n])
-
-	reply := make([]byte, 0x80)
-	n, err = conn.Read(reply)
-	if err != nil {
-		debug.PrintStack()
-		return nil, nil, err
-	}
-
-	log.Printf("query ip: read %d bytes", n)
-	DumpHex(reply[:n])
-
-	if reply[0] != 0x00 {
-		debug.PrintStack()
-		return nil, nil, errors.New("unexpected query ip reply")
-	}
-
+	// Keep the allocation socket open throughout this session.
 	return reply[4:8], conn, nil
 }
 
-func BlockRXStream(server string, token *[48]byte, ipRev *[4]byte, ep *EasyConnectEndpoint, debug bool) error {
-	conn, err := TLSConn(server)
-	if err != nil {
-		panic(err)
-	}
+func runStream(ctx context.Context, conn net.Conn, token *[48]byte, ipRev *[4]byte, ep *EasyConnectEndpoint, rx, debug bool, ready func()) error {
 	defer conn.Close()
-
-	// RECV STREAM START
-	message := []byte{0x06, 0x00, 0x00, 0x00}
-	message = append(message, token[:]...)
-	message = append(message, []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}...)
-	message = append(message, ipRev[:]...)
-
-	n, err := conn.Write(message)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			conn.Close()
+		case <-done:
+		}
+	}()
+	opcode, expected := byte(5), byte(2)
+	if rx {
+		opcode, expected = 6, 1
+	}
+	reply, err := handshake(conn, opcode, token, *ipRev)
 	if err != nil {
 		return err
 	}
-	log.Printf("recv handshake: wrote %d bytes", n)
-	DumpHex(message[:n])
-
-	reply := make([]byte, 1500)
-	n, err = conn.Read(reply)
-	if err != nil {
-		return err
+	if reply[0] != expected {
+		return &handshakeError{code: reply[0]}
 	}
-	log.Printf("recv handshake: read %d bytes", n)
-	DumpHex(reply[:n])
-
-	if reply[0] != 0x01 {
-		return errors.New("unexpected recv handshake reply")
+	ready()
+	if rx {
+		var packet [1500]byte
+		for {
+			n, err := conn.Read(packet[:])
+			if err != nil {
+				return err
+			}
+			ep.WriteTo(packet[:n])
+			if debug {
+				log.Printf("recv: %d bytes", n)
+			}
+		}
 	}
-
+	// An idle sender must also detect a remote close before the next write.
+	disconnected := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, conn)
+		if err == nil {
+			err = io.EOF
+		}
+		disconnected <- err
+	}()
 	for {
-		n, err = conn.Read(reply)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-disconnected:
+			return err
+		case packet := <-ep.outbound:
+			if err := conn.SetWriteDeadline(time.Now().Add(handshakeTimeout)); err != nil {
+				return err
+			}
+			n, err := conn.Write(packet)
+			if err != nil {
+				return err
+			}
+			if debug {
+				log.Printf("send: %d bytes", n)
+			}
+		}
+	}
+}
 
-		if err != nil {
+func runProtocol(ctx context.Context, endpoint *EasyConnectEndpoint, server string, token *[48]byte, ipRev *[4]byte, debug bool) error {
+	events := make(chan struct{}, 1)
+	go watchNetwork(ctx, events)
+	policy := retryPolicy{now: time.Now, wait: waitForRetry}
+	for {
+		err := runPair(ctx, events, func(ctx context.Context, rx bool) error {
+			name := "发送"
+			if rx {
+				name = "接收"
+			}
+			return policy.run(ctx, name, func(ready func()) error {
+				conn, err := TLSConn(ctx, server)
+				if err != nil {
+					return err
+				}
+				return runStream(ctx, conn, token, ipRev, endpoint, rx, debug, ready)
+			})
+		})
+		if !errors.Is(err, errNetworkChanged) {
 			return err
 		}
-
-		ep.WriteTo(reply[:n])
-
-		if debug {
-			log.Printf("recv: read %d bytes", n)
-			DumpHex(reply[:n])
-		}
+		log.Printf("%v，正在重建收发通道", err)
 	}
-}
-
-func BlockTXStream(server string, token *[48]byte, ipRev *[4]byte, ep *EasyConnectEndpoint, debug bool) error {
-	conn, err := TLSConn(server)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	// SEND STREAM START
-	message := []byte{0x05, 0x00, 0x00, 0x00}
-	message = append(message, token[:]...)
-	message = append(message, []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}...)
-	message = append(message, ipRev[:]...)
-
-	n, err := conn.Write(message)
-	if err != nil {
-		return err
-	}
-	log.Printf("send handshake: wrote %d bytes", n)
-	DumpHex(message[:n])
-
-	reply := make([]byte, 1500)
-	n, err = conn.Read(reply)
-	if err != nil {
-		return err
-	}
-	log.Printf("send handshake: read %d bytes", n)
-	DumpHex(reply[:n])
-
-	if reply[0] != 0x02 {
-		return errors.New("unexpected send handshake reply")
-	}
-
-	errCh := make(chan error)
-
-	ep.OnRecv = func(buf []byte) {
-		var n, err = conn.Write(buf)
-		if err != nil {
-			errCh <- err
-			return
-		}
-
-		if debug {
-			log.Printf("send: wrote %d bytes", n)
-			DumpHex([]byte(buf[:n]))
-		}
-	}
-
-	return <-errCh
-}
-
-func StartProtocol(endpoint *EasyConnectEndpoint, server string, token *[48]byte, ipRev *[4]byte, debug bool) {
-	RX := func() {
-		counter := 0
-		for counter < 5 {
-			err := BlockRXStream(server, token, ipRev, endpoint, debug)
-			if err != nil {
-				log.Print("Error occurred while receiving, retrying: " + err.Error())
-			}
-			counter += 1
-		}
-		panic("receive retry limit exceeded.")
-	}
-
-	go RX()
-
-	TX := func() {
-		counter := 0
-		for counter < 5 {
-			err := BlockTXStream(server, token, ipRev, endpoint, debug)
-			if err != nil {
-				log.Print("Error occurred while send, retrying: " + err.Error())
-			}
-			counter += 1
-		}
-		panic("send retry limit exceeded.")
-	}
-
-	go TX()
 }

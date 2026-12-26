@@ -1,36 +1,42 @@
 package config
 
 import (
-	"github.com/cornelk/hashmap"
 	"log"
+
+	"github.com/cornelk/hashmap"
 )
 
-// domain[[]int {min, max}]
-var domainRules *hashmap.Map[string, []int]
+// Rules are local to one login. An old SOCKS dial may still be completing
+// as the next session parses new access and DNS rules.
+type Rules struct {
+	domainRules    *hashmap.Map[string, []int]
+	dnsRules       *hashmap.Map[string, string]
+	ipv4RangeRules []Ipv4RangeRule
+}
 
-func AppendSingleDomainRule(domain string, ports []int, debug bool) {
-	if domainRules == nil {
-		domainRules = hashmap.New[string, []int]()
+func (r *Rules) AppendSingleDomainRule(domain string, ports []int, debug bool) {
+	if r.domainRules == nil {
+		r.domainRules = hashmap.New[string, []int]()
 	}
 
 	if debug {
 		log.Printf("AppendSingleDomainRule: %s[%v]", domain, ports)
 	}
 
-	domainRules.Set(domain, ports)
+	r.domainRules.Set(domain, ports)
 }
 
-func GetSingleDomainRule(domain string) ([]int, bool) {
-	return domainRules.Get(domain)
+func (r *Rules) GetSingleDomainRule(domain string) ([]int, bool) {
+	return r.domainRules.Get(domain)
 }
 
-func IsDomainRuleAvailable() bool {
-	return domainRules != nil
+func (r *Rules) IsDomainRuleAvailable() bool {
+	return r.domainRules != nil
 }
 
-func GetDomainRuleLen() int {
-	if IsDomainRuleAvailable() {
-		return domainRules.Len()
+func (r *Rules) GetDomainRuleLen() int {
+	if r.IsDomainRuleAvailable() {
+		return r.domainRules.Len()
 	} else {
 		return 0
 	}
