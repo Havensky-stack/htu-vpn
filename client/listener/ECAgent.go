@@ -429,7 +429,7 @@ func StartECAgent() {
 		}
 	}()
 
-	log.Printf(fmt.Sprintf("ECAgent is Listening on %v. (EXPERIMENT)\n", ECAgentPort))
+	log.Printf("ECAgent is Listening on %v. (EXPERIMENT)", ECAgentPort)
 
 	//TODO:: Handle port in use error
 	http.HandleFunc("/ECAgent/", HelloServer)

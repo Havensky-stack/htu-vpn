@@ -241,7 +241,7 @@ func ParseResourceLists(host, twfID string, debug bool, rules *config.Rules) {
 			for ; ResourceListMatches != nil; ResourceListMatches, _ = ResourceListRegexp.FindNextMatch(ResourceListMatches) {
 
 				if debug {
-					log.Printf("ResourceListMatch -> " + ResourceListMatches.String() + "\n")
+					log.Printf("ResourceListMatch -> %s", ResourceListMatches.String())
 				}
 
 				ResourceListData := ResourceListMatches.String()

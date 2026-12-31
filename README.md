@@ -196,7 +196,7 @@ macOS 默认使用本机钥匙串保存成功登录的账号密码，可按上�
 
 ## 从源码构建
 
-需要 **Go 1.19.13**（依赖的旧版 gVisor 在 Go 1.22 下会编译失败）。
+需要 **Go 1.27.4 或更高版本**。GitHub Actions 从 `client/go.mod` 读取 Go 版本。
 
 ```bash
 cd client

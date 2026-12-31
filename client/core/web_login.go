@@ -141,7 +141,7 @@ func WebLogin(server string, username string, password string) (string, error) {
 		log.Print("SMS code required.")
 
 		addr = server + "/por/login_sms.csp?apiversion=1"
-		log.Printf("SMS Request: " + addr)
+		log.Printf("SMS Request: %s", addr)
 		req, err = http.NewRequest("POST", addr, nil)
 		if err != nil {
 			return "", err
@@ -200,7 +200,7 @@ func AuthSms(server string, username string, password string, twfId string, smsC
 	defer c.CloseIdleConnections()
 
 	addr := "https://" + server + "/por/login_sms1.csp?apiversion=1"
-	log.Printf("SMS Request: " + addr)
+	log.Printf("SMS Request: %s", addr)
 	form := url.Values{
 		"svpn_inputsms": {smsCode},
 	}
@@ -242,7 +242,7 @@ func TOTPAuth(server string, username string, password string, twfId string, TOT
 	defer c.CloseIdleConnections()
 
 	addr := "https://" + server + "/por/login_token.csp"
-	log.Printf("TOTP token Request: " + addr)
+	log.Printf("TOTP token Request: %s", addr)
 	form := url.Values{
 		"svpn_inputtoken": {TOTPCode},
 	}

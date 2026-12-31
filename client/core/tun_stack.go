@@ -1,7 +1,10 @@
 package core
 
 import (
-	"gvisor.dev/gvisor/pkg/bufferv2"
+	"net/netip"
+	"sync"
+
+	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
@@ -13,14 +16,30 @@ import (
 const defaultNIC tcpip.NICID = 1
 const defaultMTU uint32 = 1400
 
-// implements LinkEndpoint
+var _ stack.LinkEndpoint = (*EasyConnectEndpoint)(nil)
+
+// EasyConnectEndpoint carries raw IPv4 packets without a link-layer header.
 type EasyConnectEndpoint struct {
+	mu         sync.RWMutex
+	mtu        uint32
+	linkAddr   tcpip.LinkAddress
 	dispatcher stack.NetworkDispatcher
 	outbound   chan []byte
 }
 
 func (ep *EasyConnectEndpoint) MTU() uint32 {
-	return defaultMTU
+	ep.mu.RLock()
+	defer ep.mu.RUnlock()
+	if ep.mtu == 0 {
+		return defaultMTU
+	}
+	return ep.mtu
+}
+
+func (ep *EasyConnectEndpoint) SetMTU(mtu uint32) {
+	ep.mu.Lock()
+	ep.mtu = mtu
+	ep.mu.Unlock()
 }
 
 func (ep *EasyConnectEndpoint) MaxHeaderLength() uint16 {
@@ -28,7 +47,15 @@ func (ep *EasyConnectEndpoint) MaxHeaderLength() uint16 {
 }
 
 func (ep *EasyConnectEndpoint) LinkAddress() tcpip.LinkAddress {
-	return ""
+	ep.mu.RLock()
+	defer ep.mu.RUnlock()
+	return ep.linkAddr
+}
+
+func (ep *EasyConnectEndpoint) SetLinkAddress(addr tcpip.LinkAddress) {
+	ep.mu.Lock()
+	ep.linkAddr = addr
+	ep.mu.Unlock()
 }
 
 func (ep *EasyConnectEndpoint) Capabilities() stack.LinkEndpointCapabilities {
@@ -36,11 +63,19 @@ func (ep *EasyConnectEndpoint) Capabilities() stack.LinkEndpointCapabilities {
 }
 
 func (ep *EasyConnectEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
+	ep.mu.Lock()
 	ep.dispatcher = dispatcher
+	ep.mu.Unlock()
 }
 
 func (ep *EasyConnectEndpoint) IsAttached() bool {
-	return ep.dispatcher != nil
+	return ep.attachedDispatcher() != nil
+}
+
+func (ep *EasyConnectEndpoint) attachedDispatcher() stack.NetworkDispatcher {
+	ep.mu.RLock()
+	defer ep.mu.RUnlock()
+	return ep.dispatcher
 }
 
 func (ep *EasyConnectEndpoint) Wait() {}
@@ -49,7 +84,12 @@ func (ep *EasyConnectEndpoint) ARPHardwareType() header.ARPHardwareType {
 	return header.ARPHardwareNone
 }
 
-func (ep *EasyConnectEndpoint) AddHeader(stack.PacketBufferPtr) {}
+func (ep *EasyConnectEndpoint) AddHeader(*stack.PacketBuffer)     {}
+func (*EasyConnectEndpoint) ParseHeader(*stack.PacketBuffer) bool { return true }
+
+// The VPN session owns the connection and outbound queue, not the NIC.
+func (*EasyConnectEndpoint) SetOnCloseAction(func()) {}
+func (ep *EasyConnectEndpoint) Close()               { ep.Attach(nil) }
 
 func (ep *EasyConnectEndpoint) WritePackets(list stack.PacketBufferList) (int, tcpip.Error) {
 	for _, packetBuffer := range list.AsSlice() {
@@ -68,16 +108,30 @@ func (ep *EasyConnectEndpoint) WritePackets(list stack.PacketBufferList) (int, t
 }
 
 func (ep *EasyConnectEndpoint) WriteTo(buf []byte) {
-	if ep.IsAttached() {
+	if dispatcher := ep.attachedDispatcher(); dispatcher != nil {
 		packetBuffer := stack.NewPacketBuffer(stack.PacketBufferOptions{
-			Payload: bufferv2.MakeWithData(append([]byte(nil), buf...)),
+			Payload: buffer.MakeWithData(append([]byte(nil), buf...)),
 		})
-		ep.dispatcher.DeliverNetworkPacket(header.IPv4ProtocolNumber, packetBuffer)
+		dispatcher.DeliverNetworkPacket(header.IPv4ProtocolNumber, packetBuffer)
 		packetBuffer.DecRef()
 	}
 }
 
+// Both 4-byte VPN addresses and IPv4-mapped resolver results are valid.
+func ipv4Address(ip []byte) (netip.Addr, bool) {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return netip.Addr{}, false
+	}
+	addr = addr.Unmap()
+	return addr, addr.Is4()
+}
+
 func SetupStack(ip []byte, endpoint *EasyConnectEndpoint) *stack.Stack {
+	addr, ok := ipv4Address(ip)
+	if !ok {
+		panic("SetupStack requires a valid IPv4 address")
+	}
 
 	// init IP stack
 	ipStack := stack.New(stack.Options{
@@ -93,13 +147,9 @@ func SetupStack(ip []byte, endpoint *EasyConnectEndpoint) *stack.Stack {
 	}
 
 	// assign ip
-	addr := tcpip.Address(ip)
 	protoAddr := tcpip.ProtocolAddress{
-		AddressWithPrefix: tcpip.AddressWithPrefix{
-			Address:   addr,
-			PrefixLen: 32,
-		},
-		Protocol: ipv4.ProtocolNumber,
+		AddressWithPrefix: netip.PrefixFrom(addr, 32),
+		Protocol:          ipv4.ProtocolNumber,
 	}
 
 	err = ipStack.AddProtocolAddress(defaultNIC, protoAddr, stack.AddressProperties{})

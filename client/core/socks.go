@@ -19,7 +19,8 @@ import (
 
 func (client *EasyConnectClient) socksServer() *socks5.Server {
 	rules := &client.rules
-	ipStack, selfIp := client.ipStack, client.clientIp
+	ipStack := client.ipStack
+	selfAddr, validSelf := ipv4Address(client.clientIp)
 	server := socks5.Server{
 		Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
 
@@ -129,15 +130,19 @@ func (client *EasyConnectClient) socksServer() *socks5.Server {
 					return nil, errors.New("only support tcp")
 				}
 
+				targetAddr, validTarget := ipv4Address(target.IP)
+				if !validSelf || !validTarget {
+					return nil, errors.New("VPN requires IPv4 addresses")
+				}
 				addrTarget := tcpip.FullAddress{
 					NIC:  defaultNIC,
 					Port: uint16(port),
-					Addr: tcpip.Address(target.IP),
+					Addr: targetAddr,
 				}
 
 				bind := tcpip.FullAddress{
 					NIC:  defaultNIC,
-					Addr: tcpip.Address(selfIp),
+					Addr: selfAddr,
 				}
 
 				return gonet.DialTCPWithBind(ctx, ipStack, bind, addrTarget, header.IPv4ProtocolNumber)
